@@ -4,11 +4,31 @@ export const $ = s => document.querySelector(s), clamp = (v, a = 0, b = 1) => Ma
 export const ease = t => t < .5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2, smooth = (a, b, x) => { x = clamp((x - a) / (b - a)); return x * x * (3 - 2 * x); };
 export const phone = matchMedia('(pointer:coarse)').matches;
 
-export const gl = new T.WebGLRenderer({ canvas: $('#c'), antialias: true, powerPreference: 'high-performance' });
+// Uploaded buffers are released on the CPU. Only a fresh scene can restore
+// them. Own the loss before the renderer attempts to reuse the old objects.
+const screenCanvas = $('#c');
+screenCanvas.addEventListener('webglcontextlost', e => {
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  window.load.interrupted = true;
+  window.load.recover?.();
+}, true);
+screenCanvas.addEventListener('webglcontextrestored', e => {
+  if (window.load.interrupted) e.stopImmediatePropagation();
+}, true);
+export const gl = new T.WebGLRenderer({ canvas: $('#c'), antialias: !window.load.low, powerPreference: window.load.low ? 'default' : 'high-performance' });
 export const scene = new T.Scene(), cam = new T.PerspectiveCamera(62, 1, .05, 160); cam.up.set(0, 0, 1);
 gl.outputColorSpace = T.LinearSRGBColorSpace; gl.autoClear = false; gl.info.autoReset = false; scene.matrixWorldAutoUpdate = true;
-export const view = { ratio: Math.min(devicePixelRatio, 2), zoom: 1 };
-export function fit() { const w = innerWidth, h = innerHeight; gl.setPixelRatio(view.ratio); gl.setSize(w, h, false); cam.aspect = w / h; cam.fov = clamp((w < h ? 74 : 54) * view.zoom, 8, 100); cam.updateProjectionMatrix(); }
+export const view = { ratio: Math.min(devicePixelRatio, window.load.low ? 1.5 : 2), zoom: 1 };
+let width = 0, height = 0, ratio = 0;
+export function fit() {
+  const w = innerWidth, h = innerHeight; if (!w || !h) return;
+  const scale = Math.min(view.ratio, Math.sqrt((window.load.low ? 650000 : 2100000) / (w * h)));
+  if (width !== w || height !== h || ratio !== scale) {
+    gl.setDrawingBufferSize(w, h, scale);
+    width = w; height = h; ratio = scale;
+  }
+  cam.aspect = w / h; cam.fov = clamp((w < h ? 74 : 54) * view.zoom, 8, 100); cam.updateProjectionMatrix(); }
 addEventListener('resize', fit); fit();
 
 // ---------- what every surface needs to know ----------
@@ -43,15 +63,37 @@ vec3 envZ(vec3 P,vec3 R,float z,float l){
 vec3 mirror(vec3 P,vec3 R,float rough){
   float l=clamp(rough*4.6,0.,3.),e=smoothstep(-5.6,-7.4,P.x),s=smoothstep(1.,2.6,P.x); vec3 c;
   if(P.y>3.3&&P.x<2.1) c=envZ(P,R,3.,l); else if(e>.01) c=mix(envZ(P,R,0.,l),envZ(P,R,1.,l),e); else if(s>.01) c=mix(envZ(P,R,0.,l),envZ(P,R,2.,l),s); else c=envZ(P,R,0.,l);
-  if(R.z>.04&&P.z<3.7){ float t=(3.8-P.z)/R.z; vec2 q=P.xy+R.xy*t; vec2 k=(q-vec2(-13.5,-4.))/vec2(25.6,12.8); if(all(lessThan(abs(k-.5),vec2(.5)))) c+=textureLod(uLine,k,log2(1.+t*rough*rough*70.)).r*uLamp[0]*7.*ripple(q)*smoothstep(.04,.24,R.z); }
+  if(R.z>.04&&P.z<3.7){ float t=(3.8-P.z)/R.z; vec2 q=P.xy+R.xy*t; vec2 k=(q-vec2(-13.5,-4.))/vec2(25.6,12.8); if(all(lessThan(abs(k-.5),vec2(.5)))) c+=textureLod(uLine,k,log2(1.+t*rough*rough*70.+min(16.,distance(P,cameraPosition)*rough*3.))).r*uLamp[0]*7.*ripple(q)*smoothstep(.04,.24,R.z); }
   return c*wake(P.xy); }
 vec3 gloss(vec3 P,vec3 N,vec3 V,vec3 f0,float rough){ float nv=max(dot(N,V),.001); vec4 r=rough*vec4(-1.,-.0275,-.572,.022)+vec4(1.,.0425,1.04,-.04); float a=min(r.x*r.x,exp2(-9.28*nv))*r.x+r.y; vec2 ab=vec2(-1.04,1.04)*a+r.zw; return mirror(P,reflect(-V,N),rough)*(f0*ab.x+ab.y); }
-vec3 sky(vec3 d){ float el=degrees(asin(d.z)),lon=atan(d.y,d.x)*.15915494+.5; vec3 m=texture(uSkyMap,vec2(lon,(80.-clamp(el,-10.,79.))/90.)).rgb; float l2=fract(lon+.5)-.5; if(fwidth(lon)<fwidth(l2)) l2=lon; float tr=texture(uTree,vec2(l2*2.,(44.-clamp(el,-1.,44.))/45.)).r,sh=max(0.,(tr-.24)/.76); m.g=smoothstep(.05,.2,tr); float h=clamp(el/60.,0.,1.),glow=exp(-max(el,0.)*.16),west=.55+.45*cos((lon-.42)*6.2831);
-  vec3 dusk=mix(vec3(.017,.062,.185),vec3(.004,.017,.075),pow(h,.6))+vec3(.30,.13,.06)*exp(-max(el,0.)*.36)*west+vec3(.012,.030,.055)*glow; float bank=smoothstep(.44,.66,lump(vec3(d.xy*7.,el*.42))*.62+lump(vec3(d.xy*21.,el*1.3))*.38)*smoothstep(1.,4.,el)*smoothstep(19.,9.,el); dusk=mix(dusk,vec3(.010,.017,.044)+vec3(.075,.028,.018)*exp(-max(el,0.)*.22)*west,bank*.85); dusk=mix(dusk,dusk*.35+vec3(.10,.05,.045)*glow*west+vec3(.004,.010,.028),m.r*.9);
+vec3 sky(vec3 d){
+  // Project the trees on a distant belt. Through the long room the far hedge
+  // subtends a much smaller angle than it does beside the glass.
+  float lon=atan(d.y,d.x)*.15915494+.5;
+  vec2 ray=d.xy/max(.001,length(d.xy));
+  vec2 eye=cameraPosition.xy;
+  float b=dot(eye,ray),t=sqrt(max(.01,19.*19.-dot(eye,eye)+b*b))-b;
+  vec2 edge=eye+ray*t;
+  float y=atan(edge.y,edge.x)*.31830989;
+  float ht=cameraPosition.z+t*d.z/max(.001,length(d.xy));
+  float trees=clamp((ht-1.19)*4.25,-.96,43.98);
+  float tr=texture(uTree,vec2(y+.047,(44.-trees)/45.)).r,sh=max(0.,(tr-.24)/.76);
+  float el=degrees(asin(clamp(d.z,-1.,1.)));
+  float alt=max(0.,degrees(atan(ht-1.34,9.)));
+  vec3 m=texture(uSkyMap,vec2(lon,(80.-clamp(alt,-10.,79.))/90.)).rgb;
+  m.g=smoothstep(.04,.20,tr);
+  float h=clamp(alt/53.,0.,1.),glow=exp(-alt*.48);
+  vec3 dusk=mix(vec3(.037,.119,.322),vec3(.004,.015,.074),pow(h,.55));
+  dusk+=vec3(.235,.115,.054)*glow;
+  vec3 p=vec3(edge*.58,alt*.56);
+  float bank=lump(p)*.52+lump(p*2.41+7.)*.30+lump(p*5.1+9.)*.18;
+  float cloud=smoothstep(.42,.65,bank+.19*m.r)*smoothstep(.1,2.,alt)*smoothstep(21.,6.,alt);
+  dusk=mix(dusk,vec3(.009,.021,.067)+vec3(.064,.028,.018)*exp(-alt*.25),cloud*.84);
+  dusk*=1.-.45*m.r;
   vec3 day=mix(vec3(.78,.90,1.05),vec3(.16,.36,.80),pow(h,.55))*1.25; day=mix(day,vec3(1.5,1.46,1.40),m.r*.8);
   vec3 night=mix(vec3(.012,.016,.034),vec3(.0025,.004,.013),h)+m.b*m.b*vec3(.5,.55,.7); night=mix(night,vec3(.010,.012,.022),m.r*.7);
-  vec3 c=dusk*uSky.y+day*uSky.x+night*uSky.z; vec3 tree=(vec3(.0022,.0032,.0038)+vec3(.022,.021,.007)*sh*sh*exp(-max(el,0.)*.05))*uSky.y+mix(vec3(.030,.050,.018),vec3(.30,.42,.14),sh*sh)*uSky.x+(vec3(.0012,.0016,.0022)+vec3(.008,.008,.003)*sh*sh)*uSky.z; vec3 ground=vec3(.006,.007,.010)*uSky.y+vec3(.34,.31,.26)*uSky.x+vec3(.006,.006,.007)*uSky.z;
-  c=mix(c,tree,m.g); return mix(c,ground,smoothstep(-.3,-1.2,el)); }
+  vec3 c=dusk*uSky.y+day*uSky.x+night*uSky.z; vec3 tree=(vec3(.002,.005,.012)+vec3(.022,.021,.007)*sh*sh*exp(-max(el,0.)*.05))*uSky.y+mix(vec3(.030,.050,.018),vec3(.30,.42,.14),sh*sh)*uSky.x+(vec3(.0012,.0016,.0022)+vec3(.008,.008,.003)*sh*sh)*uSky.z; vec3 ground=vec3(.006,.012,.026)*uSky.y+vec3(.34,.31,.26)*uSky.x+vec3(.006,.006,.007)*uSky.z;
+  c=mix(c,tree,m.g); return mix(c,ground,smoothstep(1.2,.92,ht)); }
 vec3 film(vec3 x){ x=(x+vec3(.012,.0075,.0042)*uEnvW.x)*uExp/.6; x=mat3(.59719,.07600,.02840,.35458,.90834,.13383,.04823,.01566,.83777)*x; x=(x*(x+.0245786)-.000090537)/(x*(.983729*x+.4329510)+.238081);
   x=clamp(mat3(1.60475,-.10208,-.00327,-.53108,1.10813,-.07276,-.07367,-.00605,1.07602)*x,0.,1.); return mix(x*12.92,1.055*pow(max(x,1e-5),vec3(1./2.4))-.055,step(.0031308,x)); }
 float grit(){ return (fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))))-.5)/255.; }
@@ -112,7 +154,7 @@ void main(){
 #endif
 #endif
 #ifdef RELIEF
-  { vec3 dx=dFdx(vP),dy=dFdy(vP); vec2 ux=dFdx(vUV),uy=dFdy(vUV); vec3 a=cross(dy,N),b=cross(N,dx),t=a*ux.x+b*uy.x,s=a*ux.y+b*uy.y; float k=inversesqrt(max(max(dot(t,t),dot(s,s)),1e-20)); vec3 r=texture(uRel,vUV).xyz*2.-1.; r.xy*=1.5; vec3 M=normalize(t*k*r.x+s*k*r.y+N*r.z);
+  { vec3 dx=dFdx(vP),dy=dFdy(vP); vec2 ux=dFdx(vUV),uy=dFdy(vUV); vec3 a=cross(dy,N),b=cross(N,dx),t=a*ux.x+b*uy.x,s=a*ux.y+b*uy.y; float k=inversesqrt(max(max(dot(t,t),dot(s,s)),1e-20)); vec3 r=texture(uRel,vUV).xyz*2.-1.; r.xy*=uF.z==11.?.68:uF.z==13.?.84:1.5; vec3 M=normalize(t*k*r.x+s*k*r.y+N*r.z);
     c*=clamp(1.+dot(M-N,vec3(.25,-.2,.9))*1.1,.35,1.6); N=M; }
 #endif
 #ifdef MAPPED
@@ -122,11 +164,39 @@ void main(){
 #endif
   float w=wake(vP.xy); vec3 E=(uLamp[0]*L.x*ripple(vP.xy)+uLamp[1]*L.y+uLamp[2]*L.z)*w+uLamp[3]*L.w; E*=k;
   if(vH>0.) E=mix(E,mirror(vP,normalize(vec3(N.xy+.01,N.z*.55+.75)),.95)*mix(.34,1.02,N.z*.5+.5),vH); // in the hand it takes the light of the room, not of its shelf
+  #ifdef PLAIN
+  // Overlapping paint and backing on the curved front share the enamel finish.
+  if(vId==74 && vO.z>1.125 && vO.y>-.11){
+    float facing=smoothstep(.1,.78,N.y);
+    metal=0.; c=vec3(.46,.44,.41);
+    E=max(E,vec3(.85,.68,.53)*(.65+.35*facing)*uEnvW.x);
+    rough=.26;
+  }
+#ifdef BAKED
+  if(vH>.01){
+    float cutFace=gl_FrontFacing?0.:1.;
+    float stria=lump(vO*vec3(65.,61.,900.));
+    float flake=lump(vO*vec3(320.,310.,570.));
+    c*=mix(vec3(.79,.63,.47),vec3(1.18,1.09,.97),.42*stria+.58*flake);
+    if(cutFace>.5) c=mix(vec3(.34,.15,.048),vec3(.98,.70,.36),smoothstep(.25,.62,flake*.6+stria*.4));
+    E=max(E,vec3(.50,.39,.28)*uEnvW.x);
+  }
+#endif
+#endif
   float lum=dot(E,vec3(.3,.6,.1)); vec3 f0=mix(vec3(.04),c,metal);
 #ifdef MATTE
   vec3 col=c*E; float nv=max(dot(N,V),0.); col+=c*E*pow(1.-nv,3.)*.5;
+  if(uF.z==11.||uF.z==12.){
+    float edge=pow(1.-nv,2.);
+    float nap=lump(vP*vec3(28.,28.,51.));
+    col+=E*mix(c,vec3(.7,.61,.46),.27)*(.08+.55*edge)*(.72+.48*nap);
+    if(uF.z==12.) col*=.9+.16*nap+.14*abs(V.z);
+  }
 #else
-  float occ=clamp(.25+lum*2.2,0.,1.); vec3 col=c*E*(1.-metal)*.97+gloss(vP,N,V,f0,rough)*occ;
+  float occ=clamp(.25+lum*2.2,0.,1.); if(uF.z==5.) rough=max(rough,.163);
+  if(uF.z==13.) rough=.52;
+  vec3 col=c*E*(1.-metal)*.97+gloss(vP,N,V,f0,rough)*occ;
+  if(uF.z==13.) col+=c*E*pow(1.-max(dot(N,V),0.),2.)*.50;
 #endif
   if(vG>0.){ float f=pow(1.-max(dot(N,V),0.),1.6); col+=vec3(1.,.66,.32)*vG*(.10+.75*f); }
   o=vec4(film(col)+grit(),1.); }`;
@@ -139,17 +209,34 @@ void main(){ if(uPick>0&&(uF.x<.5||vId==0)) discard; ${PK} vec3 V=normalize(came
   r+=m.rgb*E*a+vec3(1.,.7,.35)*vG*(.004+.5*pow(1.-nv,2.)); a=clamp(a+f,0.,1.); o=vec4(max(film(r)-film(vec3(0.)),0.),a); }`;
 const VF = `in vec3 position; void main(){ gl_Position=vec4(position.xy,1.,1.); }`;
 
-const shared = U, relief = {}, white = one([1, 1, 1]);
+const shared = U, white = one([1, 1, 1]);
 function one(c) { const t = new T.DataTexture(new Uint8Array([...c.map(x => clamp(x) * 255), 255]), 1, 1); t.needsUpdate = true; return t; }
 export function surface(vs, fs, uni = {}, o = {}, def = {}) { return new T.RawShaderMaterial({ glslVersion: T.GLSL3, vertexShader: vs, fragmentShader: fs, uniforms: { ...shared, ...uni }, defines: def, side: T.DoubleSide, ...o }); }
 export const GLSL = { HEAD, SHADE };
 
 // ---------- reading the files ----------
-export async function get(url, on = () => { }) { const r = await fetch(url); if (!r.ok) throw Error(url + ' ' + r.status); const n = +r.headers.get('content-length') || 0, rd = r.body.getReader(), a = []; let k = 0; for (; ;) { const { done, value } = await rd.read(); if (done) break; a.push(value); k += value.length; on(k, n); } const b = new Uint8Array(k); k = 0; for (const x of a) { b.set(x, k); k += x.length; } return b; }
-async function gunzip(b) { if (!('DecompressionStream' in window)) return (await import('https://cdn.jsdelivr.net/npm/fflate@0.8.2/+esm')).gunzipSync(b); return new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()); }
-const picture = (b, [, off, len]) => createImageBitmap(new Blob([b.subarray(off, off + len)], { type: 'image/webp' }), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
-function texture(im, { srgb = false, repeat = false, mip = true, aniso = 1 } = {}) { const t = new T.Texture(im); t.flipY = false; if (srgb) t.colorSpace = T.SRGBColorSpace; t.wrapS = t.wrapT = repeat ? T.RepeatWrapping : T.ClampToEdgeWrapping; t.generateMipmaps = mip; t.minFilter = mip ? T.LinearMipmapLinearFilter : T.LinearFilter; t.anisotropy = aniso; t.needsUpdate = true; return t; }
+const files = window.load, low = files.low; // small phones, or a phone that ran out of memory before
+export async function get(url, priority = 'auto', tries = 3) {
+  for (let i = 1; ; i++) {
+    const request = new AbortController(), timer = setTimeout(() => request.abort(), 60000);
+    try {
+      const r = await fetch(url, { signal: request.signal, priority });
+      if (!r.ok) throw Error(url + ' ' + r.status);
+      return new Uint8Array(await r.arrayBuffer());
+    } catch (e) {
+      if (i >= tries || view.off) throw e;
+      await new Promise(r => setTimeout(r, Math.min(4000, 700 * i)));
+    } finally { clearTimeout(timer); }
+  }
+}
+const picture = (b, [, off, len], size) => createImageBitmap(new Blob([b.subarray(off, off + len)], { type: 'image/webp' }), { premultiplyAlpha: 'none', colorSpaceConversion: 'none', ...(size ? { resizeWidth: size, resizeHeight: size, resizeQuality: 'high' } : {}) });
+// goes straight to the graphics card and leaves no second copy in memory
+function texture(im, { srgb = false, repeat = false, mip = true, aniso = 1, grey = false } = {}) { const t = new T.Texture(im); t.flipY = false; if (srgb) t.colorSpace = T.SRGBColorSpace; if (grey) t.format = T.RedFormat; t.wrapS = t.wrapT = repeat ? T.RepeatWrapping : T.ClampToEdgeWrapping; t.generateMipmaps = mip; t.minFilter = mip ? T.LinearMipmapLinearFilter : T.LinearFilter; t.anisotropy = aniso; t.needsUpdate = true; gl.initTexture(t); im.close(); return t; }
 export const rest = () => new Promise(r => setTimeout(r));
+async function parts() { // the geometry from the worker, or laid out here if the worker could not
+  while (!files.done && !files.bad) await files.next(); if (!files.bad) return files.q;
+  files.q.length = 0; files.bad = null; await new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'build.js'; s.onload = ok; s.onerror = no; document.head.append(s); }); await window.build(files.take); return files.q;
+}
 
 export let H, NODES = [], move; // the index, every thing that can move, and their places
 export function put(id, m, glow) { const a = move.image.data, o = (id >> 7) * 2048 + (id & 127) * 16; if (m) { const e = m.elements; for (let r = 0; r < 3; r++) for (let c = 0; c < 4; c++) a[o + r * 4 + c] = e[c * 4 + r]; } if (glow !== undefined) a[o + 12] = glow; move.needsUpdate = true; }
@@ -157,53 +244,61 @@ export function cut(id, z) { move.image.data[(id >> 7) * 2048 + (id & 127) * 16 
 export function sway(id, amount, base) { const a = move.image.data, o = (id >> 7) * 2048 + (id & 127) * 16; a[o + 13] = amount; if (base !== undefined) a[o + 14] = base; move.needsUpdate = true; }
 
 export const tex = {}, paint = {}; // the pictures by name, and the painted panels that can change
-const later = [], SLAT = 'mahoganyl', BAKED = ['crust', 'almond', 'cinnamon'];
-export async function shop(a, b) {
-  const raw = await gunzip(a), n = new DataView(raw.buffer, raw.byteOffset).getUint32(0, true); H = JSON.parse(new TextDecoder().decode(raw.subarray(4, 4 + n))); const base = 4 + n;
-  const read = k => { const [t, c, m, off, d] = H.s[k], w = +t[1], A = { u1: Uint8Array, i1: Int8Array, u2: Uint16Array, i2: Int16Array, u4: Uint32Array, f4: Float32Array }[t], out = new A(m * c), v = new Uint8Array(out.buffer); let p = base + off; for (let i = 0; i < c; i++) for (let j = 0; j < w; j++) for (let q = i * w + j, e = 0; e < m; e++, q += c * w) v[q] = raw[p++]; if (d) for (let i = c; i < out.length; i++) out[i] += out[i - c]; return out; };
-  U.uDec.value.set(Math.log2(1 + H.lmax * H.k), H.k); U.uLo.value.set(...H.box[0]); U.uSz.value.set(...H.box[1]); const LO = H.box[0], SZ = H.box[1];
+const later = [], SLAT = 'mahoganyl', MAT = ['boucle', 'velvet', 'linen', 'sage', 'olive', 'kraft'];
+// the mean colour of each picture, worn until the picture itself is here
+const FLAT = { mahogany: [.107, .040, .020], walnutc: [.104, .058, .036], walnut: [.065, .020, .006], teak: [.169, .075, .026], mocha: [.095, .066, .051], marble: [.009, .047, .029], travfloor: [.715, .599, .449], oak: [.299, .154, .075], travertine: [.601, .477, .312], sage: [.401, .433, .321], olive: [.076, .090, .042], boucle: [.740, .680, .548], velvet: [.118, .132, .058], leather: [.234, .080, .027], linen: [.555, .489, .375], beans: [.044, .018, .009], kraft: [.481, .292, .144], terrazzo: [.648, .584, .493], plant1: [.647, .627, .411], plant2: [.609, .592, .380], plant3: [.558, .529, .317], plant4: [.540, .523, .312], plant5: [.557, .533, .317], terraces: [.446, .352, .176], beanbrown: [.426, .324, .188], beangreen: [.395, .335, .181] };
+const FIRST = ['travfloor', 'marble', 'mahogany', 'walnutc', 'mocha', 'sage', 'boucle', 'leather', 'walnut'];
+
+const glass = u => surface(VS, FG, u, { transparent: true, depthWrite: false, blending: T.CustomBlending, blendSrc: T.OneFactor, blendDst: T.OneMinusSrcAlphaFactor });
+const tri = new T.BufferGeometry().setAttribute('position', new T.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));
+const dome = new T.Mesh(tri, surface(`in vec3 position; uniform mat4 projectionMatrix,viewMatrix; out vec3 vD; void main(){ gl_Position=vec4(position.xy,1.,1.); vec3 e=vec3(position.x/projectionMatrix[0][0],position.y/projectionMatrix[1][1],-1.); vD=transpose(mat3(viewMatrix))*e; }`, HEAD + SHADE + `in vec3 vD; out vec4 o; void main(){ if(uPick>0){ o=vec4(0.); return; } o=vec4(film(sky(normalize(vD)))+grit(),1.); }`, {}, { depthFunc: T.LessEqualDepth, depthWrite: false })); dome.frustumCulled = false; dome.renderOrder = 2;
+const lay = new T.Mesh(tri, surface(VF, `precision highp float; uniform sampler2D uMap; uniform vec4 uTint; out vec4 o; void main(){ o=texelFetch(uMap,ivec2(gl_FragCoord.xy),0).r*uTint; }`, { uMap: { value: white }, uTint: v4() }, { blending: T.CustomBlending, blendSrc: T.OneFactor, blendDst: T.OneFactor, blendSrcAlpha: T.OneFactor, blendDstAlpha: T.OneFactor, depthTest: false, depthWrite: false })); lay.frustumCulled = false;
+// Every shader the shop needs, compiled side by side while the files are still coming. A finish missing here only compiles later.
+gl.debug.checkShaderErrors = false;
+const kit = new T.Scene(), warm = (async () => {
+  for (const d of ['PLAIN', '', 'PLAIN LEAF', 'RELIEF', 'RELIEF MATTE', 'MATTE', 'SLAT', 'PLAIN BAKED', 'MAPPED', 'MAPPED MATTE', 'MAPPED RELIEF MATTE', 'MAPPED PLAIN', 'MAPPED SLAT', 'MAPPED GROW']) kit.add(new T.Mesh(tri, surface(VS, FS, {}, {}, Object.fromEntries(d.split(' ').filter(Boolean).map(k => [k, ''])))));
+  kit.add(new T.Mesh(tri, glass({})), new T.Mesh(tri, surface(VS, FE)), dome.clone(), lay.clone()); await gl.compileAsync(kit, cam);
+})();
+
+function gone() { this.array = null; }
+export async function shop(rest_) { // rest_ is the promise of b.bin
+  // Observe a failed light download even if the geometry header is still in transit.
+  rest_.catch(() => {});
+  while (!files.H && !files.bad) await files.next(); if (!files.H) await parts(); H = files.H;
+  U.uDec.value.set(Math.log2(1 + H.lmax * H.k), H.k); U.uLo.value.set(...H.box[0]); U.uSz.value.set(...H.box[1]);
   H.mat.forEach(m => U.uMat.value.push(new T.Vector4(m[0], m[1], m[2], Math.min(m[3], .98) + (m[4] > .5 ? 1 : 0)))); while (U.uMat.value.length < 80) U.uMat.value.push(new T.Vector4());
-  NODES = [null, ...H.n.map(([el, fam, lab, lo, hi], i) => ({ id: i + 1, el, fam, lab, lo, hi, c: lo.map((v, j) => (v + hi[j]) / 2) }))];
+  NODES = [, ...H.n.map(([el, fam, lab, lo, hi], i) => ({ id: i + 1, el, fam, lab, lo, hi, c: lo.map((v, j) => (v + hi[j]) / 2) }))];
   const rows = Math.ceil((NODES.length + 1) / 128), nd = new Float32Array(512 * rows * 4); for (let i = 0; i < rows * 128; i++) { const o = (i >> 7) * 2048 + (i & 127) * 16; nd[o] = nd[o + 5] = nd[o + 10] = 1; } move = new T.DataTexture(nd, 512, rows, T.RGBAFormat, T.FloatType); move.needsUpdate = true; U.uNode.value = move;
-  await rest();
-  const P = read('P'), PB = read('PB'), I = read('I'), MT = read('MT'), pos = read('pos'), nor = read('nor'), uv = read('uv'), idx = read('idx'); await rest(); const lit = read('lit'), kro = read('kro'), uv2 = read('uv2');
-  const np = P.length / 3, vo = new Uint32Array(np + 1), to = new Uint32Array(np + 1); for (let i = 0; i < np; i++) { vo[i + 1] = vo[i] + P[i * 3]; to[i + 1] = to[i] + P[i * 3 + 1]; let h = 0; for (let j = to[i] * 3; j < to[i + 1] * 3; j++) { const v = h - idx[j]; if (v === h) h++; idx[j] = v; } }
-  // sort every copy into one bucket per finish, part of the shop and kind
-  const B = new Map(), F = H.fin; for (let i = 0, lo = 0, mo = 0; i < I.length / 5; i++) {
-    const p = I[i * 5], z = I[i * 5 + 3], fin = P[p * 3 + 2], kind = z >> 4, plain = !H.use[F[fin]] && kind !== 3, leaf = F[fin] === 'leaf' || F[fin] === 'grass', baked = BAKED.includes(F[fin]), key = [kind, z & 15, plain && kind !== 2 ? (leaf ? 'leaf' : baked ? 'baked' : 'plain') : F[fin]].join(); if (!B.has(key)) B.set(key, { kind, zone: z & 15, plain, leaf, baked, fin, c: [], nv: 0, nt: 0 });
-    const q = B.get(key); q.c.push(i, kind === 1 ? mo : lo); q.nv += P[p * 3]; q.nt += P[p * 3 + 1]; if (kind === 1) mo += P[p * 3]; else if (kind === 0) lo += P[p * 3];
-  }
-  let k = 0; for (const q of B.values()) { scene.add(bucket(q)); if (++k % 12 === 0) await rest(); }
-  function bucket(q) {
-    const ap = new Uint16Array(q.nv * 4), an = new Int8Array(q.nv * 2), ak = new Uint8Array(q.nv * 2), au = new Float32Array(q.nv * 2), al = q.kind === 1 ? new Uint16Array(q.nv * 2) : new Uint8Array(q.nv * 4), ai = new (q.nv > 65535 ? Uint32Array : Uint16Array)(q.nt * 3); let v = 0, t = 0; const mn = [1e9, 1e9, 1e9], mx = [-1e9, -1e9, -1e9];
-    for (let e = 0; e < q.c.length; e += 2) {
-      const i = q.c[e], lo = q.c[e + 1], p = I[i * 5], m = I[i * 5 + 1], node = I[i * 5 + 2], flip = I[i * 5 + 4], fin = P[p * 3 + 2], n = P[p * 3], v0 = vo[p], b = p * 6, M = m === 65535 ? null : MT.subarray(m * 12, m * 12 + 12); let C = null; if (M) { const [a, b_, c, , d, e_, f, , g, h, l] = M; C = [e_ * l - f * h, f * g - d * l, d * h - e_ * g, c * h - b_ * l, a * l - c * g, b_ * g - a * h, b_ * f - c * e_, c * d - a * f, a * e_ - b_ * d]; if (flip) C = C.map(x => -x); }
-      for (let j = 0; j < n; j++) {
-        const s = (v0 + j) * 3, w = v + j; let x = PB[b] + pos[s] / 65535 * PB[b + 3], y = PB[b + 1] + pos[s + 1] / 65535 * PB[b + 4], z = PB[b + 2] + pos[s + 2] / 65535 * PB[b + 5], nx = nor[(v0 + j) * 2] / 127, ny = nor[(v0 + j) * 2 + 1] / 127;
-        if (M) { [x, y, z] = [M[0] * x + M[1] * y + M[2] * z + M[3], M[4] * x + M[5] * y + M[6] * z + M[7], M[8] * x + M[9] * y + M[10] * z + M[11]]; let nz = 1 - Math.abs(nx) - Math.abs(ny); if (nz < 0) [nx, ny] = [(1 - Math.abs(ny)) * (nx >= 0 ? 1 : -1), (1 - Math.abs(nx)) * (ny >= 0 ? 1 : -1)]; let X = C[0] * nx + C[1] * ny + C[2] * nz, Y = C[3] * nx + C[4] * ny + C[5] * nz, Z = C[6] * nx + C[7] * ny + C[8] * nz; const l = 1 / (Math.abs(X) + Math.abs(Y) + Math.abs(Z) + 1e-9); X *= l; Y *= l; Z *= l; if (Z < 0) [X, Y] = [(1 - Math.abs(Y)) * (X >= 0 ? 1 : -1), (1 - Math.abs(X)) * (Y >= 0 ? 1 : -1)]; nx = X; ny = Y; }
-        ap[w * 4] = (x - LO[0]) / SZ[0] * 65535 + .5; ap[w * 4 + 1] = (y - LO[1]) / SZ[1] * 65535 + .5; ap[w * 4 + 2] = (z - LO[2]) / SZ[2] * 65535 + .5; ap[w * 4 + 3] = node; an[w * 2] = Math.round(nx * 127); an[w * 2 + 1] = Math.round(ny * 127);
-        if (x < mn[0]) mn[0] = x; if (y < mn[1]) mn[1] = y; if (z < mn[2]) mn[2] = z; if (x > mx[0]) mx[0] = x; if (y > mx[1]) mx[1] = y; if (z > mx[2]) mx[2] = z;
-        if (q.plain) au[w * 2] = fin; else { au[w * 2] = uv[(v0 + j) * 2] / 1024; au[w * 2 + 1] = uv[(v0 + j) * 2 + 1] / 1024; }
-        if (q.kind === 1) { al[w * 2] = uv2[(lo + j) * 2]; al[w * 2 + 1] = uv2[(lo + j) * 2 + 1]; } else if (q.kind === 0) { for (let r = 0; r < 4; r++) al[w * 4 + r] = lit[(lo + j) * 4 + r]; ak[w * 2] = kro[(lo + j) * 2]; ak[w * 2 + 1] = kro[(lo + j) * 2 + 1]; } else { al[w * 4] = al[w * 4 + 1] = 60; ak[w * 2] = ak[w * 2 + 1] = 48; }
-      }
-      const i0 = to[p] * 3, i1 = to[p + 1] * 3; for (let j = i0; j < i1; j += 3) { ai[t++] = v + idx[j]; ai[t++] = v + idx[j + (flip ? 2 : 1)]; ai[t++] = v + idx[j + (flip ? 1 : 2)]; } v += n;
-    }
-    const g = new T.BufferGeometry(), A = (n, a, s, z = true) => { const x = new T.BufferAttribute(a, s, z); x.onUpload(function () { this.array = null; }); g.setAttribute(n, x); }; const ix = new T.BufferAttribute(ai, 1), nidx = ai.length; g.setIndex(ix); A('pos', ap, 4); A('nor', an, 2); A('uv', au, 2, false); if (q.kind === 1) A('uv2', al, 2); else { A('lit', al, 4); A('kro', ak, 2); }
-    g.setDrawRange(0, nidx); const c = new T.Vector3((mn[0] + mx[0]) / 2, (mn[1] + mx[1]) / 2, (mn[2] + mx[2]) / 2); g.boundingSphere = new T.Sphere(c, c.distanceTo(new T.Vector3(...mx)) + .7);
-    const name = F[q.fin], use = H.use[name], m = H.mat[q.fin], u = { uF: { value: new T.Vector3(name === 'ledwave' ? 1 : 0, name === 'led2' ? 6 : 4, q.fin) }, uTint: { value: new T.Vector4(m[0], m[1], m[2], m[3]) }, uMap: { value: white }, uRel: { value: white } }, def = {}; let mat;
-    if (q.kind === 3) mat = surface(VS, FE, u); else if (q.kind === 2) { u.uF.value.set(name === 'winglass' ? 0 : 1, { glass: .035, winglass: .02, smoke: .93 }[name] ?? .86, q.fin); mat = surface(VS, FG, u, { transparent: true, depthWrite: false, blending: T.CustomBlending, blendSrc: T.OneFactor, blendDst: T.OneMinusSrcAlphaFactor }); }
-    else { if (q.kind === 1) def.MAPPED = ''; if (q.plain) def.PLAIN = ''; if (q.leaf) def.LEAF = ''; if (q.baked) def.BAKED = ''; if (use) { if (use[1]) def.RELIEF = ''; if (name === SLAT) def.SLAT = ''; if (['boucle', 'velvet', 'linen', 'sage', 'olive', 'kraft'].includes(name)) def.MATTE = ''; if (/^(plant\d|terraces)$/.test(name)) { def.GROW = ''; Object.assign(u, { uMapB: { value: white }, uGrow: { value: new T.Vector4() }, uAsp: { value: new T.Vector2(1, 1) } }); paint[name] = u; } u.uMap.value = one([.2, .12, .08]); later.push([use, u, q.zone]); } mat = surface(VS, FS, u, {}, def); }
-    const me = new T.Mesh(g, mat); me.matrixAutoUpdate = false; me.name = [q.kind, q.zone, q.plain ? 'plain' : name].join(' '); me.userData = q; q.c = null; me.renderOrder = q.kind === 2 ? 3 : q.zone === 5 ? 1 : 0; return me;
-  }
   // light maps: four grey pictures become the four channels of one
-  const X = Object.fromEntries(H.b.map(x => [x[0], x])), big = H.b[0][3], rt = new T.WebGLRenderTarget(big, big, { depthBuffer: false, generateMipmaps: true, minFilter: T.LinearMipmapLinearFilter, anisotropy: 2 }), fs = new T.Mesh(new T.BufferGeometry().setAttribute('position', new T.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3)), surface(VF, `precision highp float; uniform sampler2D uMap; uniform vec4 uTint; out vec4 o; void main(){ o=texelFetch(uMap,ivec2(gl_FragCoord.xy),0).r*uTint; }`, { uMap: { value: null }, uTint: v4() }, { blending: T.CustomBlending, blendSrc: T.OneFactor, blendDst: T.OneFactor, blendSrcAlpha: T.OneFactor, blendDstAlpha: T.OneFactor, depthTest: false, depthWrite: false })); fs.frustumCulled = false; const s2 = new T.Scene(); s2.add(fs);
-  gl.setRenderTarget(rt); gl.setClearColor(0, 0); gl.clear(); for (let i = 0; i < 4; i++) { const im = await picture(b, X['l' + 'ABCD'[i]]), t = texture(im, { mip: false }); fs.material.uniforms.uMap.value = t; fs.material.uniforms.uTint.value.set(...[0, 1, 2, 3].map(j => +(i === j))); rt.texture.generateMipmaps = i === 3; gl.setRenderTarget(rt); gl.render(s2, cam); t.dispose(); im.close(); } gl.setRenderTarget(null); U.uLight.value = rt.texture;
+  const [b] = await Promise.all([rest_, warm]), X = Object.fromEntries(H.b.map(x => [x[0], x])), big = low ? Math.min(1024, H.b[0][3]) : H.b[0][3], rt = new T.WebGLRenderTarget(big, big, { depthBuffer: false, generateMipmaps: true, minFilter: T.LinearMipmapLinearFilter, anisotropy: 2 }), s2 = new T.Scene(); s2.add(lay);
+  gl.setRenderTarget(rt); gl.setClearColor(0, 0); gl.clear(); for (let i = 0; i < 4; i++) { const t = texture(await picture(b, X['l' + 'ABCD'[i]], low ? big : 0), { mip: false, grey: true }); lay.material.uniforms.uMap.value = t; lay.material.uniforms.uTint.value.set(...[0, 1, 2, 3].map(j => +(i === j))); rt.texture.generateMipmaps = i === 3; gl.setRenderTarget(rt); gl.render(s2, cam); t.dispose(); } gl.setRenderTarget(null); lay.material.uniforms.uMap.value = white; U.uLight.value = rt.texture;
   for (const [n, u, o] of [['lk', 'uKro', {}], ['env', 'uEnv', { mip: false }], ['day', 'uDay', { mip: false }], ['line', 'uLine', {}], ['sky', 'uSkyMap', { mip: false }]]) U[u].value = texture(await picture(b, X[n]), o);
-  const dome = new T.Mesh(fs.geometry, surface(`in vec3 position; uniform mat4 projectionMatrix,viewMatrix; out vec3 vD; void main(){ gl_Position=vec4(position.xy,1.,1.); vec3 e=vec3(position.x/projectionMatrix[0][0],position.y/projectionMatrix[1][1],-1.); vD=transpose(mat3(viewMatrix))*e; }`, HEAD + SHADE + `in vec3 vD; out vec4 o; void main(){ if(uPick>0){ o=vec4(0.); return; } o=vec4(film(sky(normalize(vD)))+grit(),1.); }`, {}, { depthFunc: T.LessEqualDepth, depthWrite: false })); dome.frustumCulled = false; dome.renderOrder = 2; scene.add(dome);
+  scene.add(dome);
+  // each piece is sent to the graphics card once, unseen, so nothing stutters when it first comes into view
+  const tiny = new T.WebGLRenderTarget(4, 4); let t = performance.now(); const chunks = await parts();
+  for (let i = 0; i < chunks.length; i++) {
+    if (view.off) return;
+    const m = bucket(chunks[i]); chunks[i] = null; m.frustumCulled = false; gl.setRenderTarget(tiny); gl.render(m, cam); gl.setRenderTarget(null); m.frustumCulled = true; scene.add(m); if (performance.now() - t > 10) { await rest(); t = performance.now(); } } files.q = []; tiny.dispose();
 }
-export async function detail(c) { // real surfaces, one picture at a time so the page stays smooth
-  get(new URL('trees.webp', import.meta.url)).then(b => picture(b, [, 0, b.length])).then(im => { const t = texture(im, { repeat: true, aniso: 2 }); t.format = T.RedFormat; U.uTree.value = t; });
-  const X = Object.fromEntries(H.c.map(x => [x[0], x])), T_ = tex, an = Math.min(8, gl.capabilities.getMaxAnisotropy()); for (const n of [...new Set(later.flatMap(([u]) => u))].filter(Boolean)) { T_[n] = texture(await picture(c, X[n]), { srgb: !n.endsWith('_n'), repeat: true, aniso: phone ? 4 : an }); gl.initTexture(T_[n]); for (const [use, u] of later) { if (use[0] === n) u.uMap.value = T_[n]; if (use[1] === n) u.uRel.value = T_[n]; } await rest(); } return T_;
+function bucket(q) {
+  const g = new T.BufferGeometry(), A = (a, s, z = true) => { const x = new T.BufferAttribute(a, s, z); x.onUpload(gone); return x; }; g.setIndex(A(q.ai, 1, false)); g.setAttribute('pos', A(q.ap, 4)); g.setAttribute('nor', A(q.an, 2)); g.setAttribute('uv', A(q.au, 2, false)); if (q.kind === 1) g.setAttribute('uv2', A(q.al, 2)); else { g.setAttribute('lit', A(q.al, 4)); g.setAttribute('kro', A(q.ak, 2)); }
+  const { mn, mx } = q, c = new T.Vector3((mn[0] + mx[0]) / 2, (mn[1] + mx[1]) / 2, (mn[2] + mx[2]) / 2); g.setDrawRange(0, q.ai.length); g.boundingSphere = new T.Sphere(c, c.distanceTo(new T.Vector3(...mx)) + .7);
+  const name = H.fin[q.fin], use = H.use[name], m = H.mat[q.fin], u = { uF: { value: new T.Vector3(name === 'ledwave' ? 1 : 0, name === 'led2' ? 6 : 4, q.fin) }, uTint: { value: new T.Vector4(m[0], m[1], m[2], m[3]) }, uMap: { value: white }, uRel: { value: white } }, def = {}; let mat;
+  if (q.kind === 3) mat = surface(VS, FE, u); else if (q.kind === 2) { u.uF.value.set(name === 'winglass' ? 0 : 1, { glass: .035, winglass: .02, smoke: .93 }[name] ?? .86, q.fin); mat = glass(u); }
+  else { if (q.kind === 1) def.MAPPED = ''; if (q.plain) def.PLAIN = ''; if (q.leaf) def.LEAF = ''; if (q.baked) def.BAKED = ''; if (use) { if (use[1]) def.RELIEF = ''; if (name === SLAT) def.SLAT = ''; if (MAT.includes(name)) def.MATTE = ''; if (/^(plant\d|terraces)$/.test(name)) { def.GROW = ''; Object.assign(u, { uMapB: { value: white }, uGrow: { value: new T.Vector4() }, uAsp: { value: new T.Vector2(1, 1) } }); paint[name] = u; } u.uMap.value = one(FLAT[use[0]] || [.2, .12, .08]); later.push([use, u]); } mat = surface(VS, FS, u, {}, def); }
+  const me = new T.Mesh(g, mat); me.matrixAutoUpdate = false; me.name = [q.kind, q.zone, q.plain ? 'plain' : name].join(' '); me.renderOrder = q.kind === 2 ? 3 : q.zone === 5 ? 1 : 0; return me;
+}
+export async function detail(c) { // real surfaces, one picture at a time so the page stays smooth, the ones seen first before the others
+  const X = Object.fromEntries(H.c.map(x => [x[0], x])), an = Math.min(8, gl.capabilities.getMaxAnisotropy()), at = n => { const i = FIRST.indexOf(n); return i < 0 ? 99 : i; };
+  const trees = get('trees.webp', 'low').catch(() => null);
+  for (const n of [...new Set(later.flatMap(([u]) => u))].filter(Boolean).sort((a, b) => at(a) - at(b))) {
+    if (!c || view.off) break;
+    const w = X[n][3], old = new Set();
+    let bitmap;
+    try { bitmap = await picture(c, X[n], low && w >= 1024 ? w / 2 : 0); }
+    catch { continue; }
+    tex[n] = texture(bitmap, { srgb: !n.endsWith('_n'), repeat: true, aniso: phone ? 4 : an }); for (const [use, u] of later) { if (use[0] === n) { old.add(u.uMap.value); u.uMap.value = tex[n]; } if (use[1] === n) u.uRel.value = tex[n]; } old.forEach(t => t !== white && t.dispose()); await rest(); }
+  const b = await trees; if (!b || view.off) return; U.uTree.value = texture(await picture(b, [, 0, b.length]), { repeat: true, aniso: 2, grey: true });
 }
 
 // ---------- time of day ----------
@@ -219,8 +314,8 @@ const prt = new T.WebGLRenderTarget(17, 17), one1 = new T.WebGLRenderTarget(1, 1
 export function under(x, y, ok = () => true) { // looks at a thumb-wide patch and takes the nearest thing that answers
   const w = innerWidth, h = innerHeight, s = phone ? 44 : 26; cam.setViewOffset(w, h, x - s / 2, y - s / 2, s, s); cam.updateMatrixWorld(); U.uPick.value = 1; gl.setRenderTarget(prt); gl.setClearColor(0, 0); gl.clear(); gl.render(scene, cam); gl.readRenderTargetPixels(prt, 0, 0, 17, 17, pb); gl.setRenderTarget(null); U.uPick.value = 0; cam.clearViewOffset();
   let best = null, bd = 1e9; const at = i => ({ id: pb[i] + pb[i + 1] * 256, fin: H.fin[pb[i + 2]], hit: pb[i + 3] > 0 }); for (let j = 0; j < 17; j++) for (let i = 0; i < 17; i++) { const o = (j * 17 + i) * 4, d = (i - 8) ** 2 + (j - 8) ** 2; if (d < bd) { const q = at(o); if (q.id && ok(q.id)) { best = q; bd = d; } } } if (best) return best;
-  const r = ray(x, y), far = point(x, y)?.distanceTo(r.origin) ?? 1e9, b = new T.Box3(), q = new T.Vector3(); // panes let the picture through, so a window is found by its size
-  for (const n of NODES) if (n && n.fam.startsWith('K-LINE') && ok(n.id) && r.intersectBox(b.set(new T.Vector3(...n.lo), new T.Vector3(...n.hi)), q) && q.distanceTo(r.origin) < far + .05) return { id: n.id, fin: 'glass', hit: true };
+  let far; const r = ray(x, y), b = new T.Box3(), q = new T.Vector3(); // panes let the picture through, so a window is found by its size
+  for (const n of NODES) if (n && n.fam.startsWith('K-LINE') && ok(n.id) && r.intersectBox(b.set(new T.Vector3(...n.lo), new T.Vector3(...n.hi)), q) && q.distanceTo(r.origin) < (far ??= point(x, y)?.distanceTo(r.origin) ?? 1e9) + .05) return { id: n.id, fin: 'glass', hit: true };
   return at(576);
 }
 // the exact point in the shop behind a pixel, or null for the sky
@@ -233,7 +328,7 @@ export function ray(x, y) { const r = new T.Raycaster(); cam.updateMatrixWorld()
 const mcam = new T.PerspectiveCamera(), WALL = 8.226, flip = new T.Matrix4().set(1, 0, 0, 0, 0, -1, 0, 2 * WALL, 0, 0, 1, 0, 0, 0, 0, 1), glassBox = new T.Box3(new T.Vector3(-1.94, 8.2, 1.26), new T.Vector3(-1.11, 8.24, 2.42)), fr = new T.Frustum(), pv = new T.Matrix4(); let mrt;
 function reflect() {
   const p = cam.position; cam.updateMatrixWorld(); if (p.y < 2.2 || p.y > WALL || p.x < -2.4 || p.x > 3.2 || !fr.setFromProjectionMatrix(pv.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse)).intersectsBox(glassBox)) return;
-  const s = gl.getDrawingBufferSize(new T.Vector2()), k = Math.min(1, 900 / Math.max(s.x, s.y)), w = Math.round(s.x * k), h = Math.round(s.y * k); mrt ||= new T.WebGLRenderTarget(w, h, { samples: 2 }); if (mrt.width !== w || mrt.height !== h) mrt.setSize(w, h);
+  const s = gl.getDrawingBufferSize(new T.Vector2()), k = Math.min(1, (low ? 480 : 900) / Math.max(s.x, s.y)), w = Math.round(s.x * k), h = Math.round(s.y * k); mrt ||= new T.WebGLRenderTarget(w, h, { samples: low ? 0 : 2 }); if (mrt.width !== w || mrt.height !== h) mrt.setSize(w, h);
   mcam.matrixAutoUpdate = mcam.matrixWorldAutoUpdate = false; mcam.matrixWorld.multiplyMatrices(flip, cam.matrixWorld); mcam.matrixWorldInverse.copy(mcam.matrixWorld).invert(); mcam.projectionMatrix.copy(cam.projectionMatrix);
   // nothing behind the wall may stand in the way, so the near plane is laid onto the glass
   const n = new T.Vector3(0, -1, 0).transformDirection(mcam.matrixWorldInverse), o = new T.Vector3(0, WALL - .01, 0).applyMatrix4(mcam.matrixWorldInverse), P = mcam.projectionMatrix.elements, c = new T.Vector4(n.x, n.y, n.z, -o.dot(n)), q = new T.Vector4((Math.sign(c.x) + P[8]) / P[0], (Math.sign(c.y) + P[9]) / P[5], -1, (1 + P[10]) / P[14]); c.multiplyScalar(2 / c.dot(q)); P[2] = c.x; P[6] = c.y; P[10] = c.z + 1; P[14] = c.w; mcam.projectionMatrixInverse.copy(mcam.projectionMatrix).invert();

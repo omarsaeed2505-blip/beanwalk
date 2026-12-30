@@ -1,7 +1,7 @@
 // Things to taste and to hold: the pastry case, the jars and the bags.
 import { NODES, T, U, clamp, mix, smooth, ease, put, cut, sway } from './shop.js';
 import { V, make, plate, bed, drop, hide, lathe, ball, box, rounded, rnd, ROAST, BRASS } from './props.js';
-import { me, tick, run, wait, lag, frame, here, go, stroll, aim, nodes, hands, hint, calm, ghost, spot, buzz } from './move.js';
+import { me, tick, run, wait, lag, frame, here, go, stroll, aim, nodes, hands, hint, calm, ghost, buzz } from './move.js';
 import { S } from './sound.js';
 import { MENU } from './coffee.js';
 import { open, close, after, prop, come, tap, bill } from './act.js';
@@ -17,14 +17,14 @@ const KIND = n => { const i = +n.lab.slice(1); return i < 21 ? 'cinnamon' : i < 
 const noBite = () => { U.uBiteId.value = -1; U.uBite.value.forEach(b => b.set(0, 0, 0, -1)); };
 export async function pastry(kind, hit) { // kind = chosen on the menu, hit = touched in the case
   if (me.busy) return; const at = [-5.28, -1.75], see = [-5.28, -.1, 1.1];
-  if (Math.hypot(me.x - at[0], me.y - at[1]) > .9) { await stroll(...at, aim([...at, 1.6], see), 1.9); if (me.busy || Math.hypot(me.x - at[0], me.y - at[1]) > .5) return; }
+  if (Math.hypot(me.x - at[0], me.y - at[1]) > .9) { if (!await stroll(...at, aim([...at, 1.6], see), 1.9) || me.busy || Math.hypot(me.x - at[0], me.y - at[1]) > .5) return; }
   const all = nodes('DISPLAY - Pastries', /^c/), pane = nodes('BAR - Pastry Display Case 1200', 'front')[0], w = wide() ? 1.35 : .74, view = frame([-5.28, -.1, 1.115], [0, -1, .26], w, .46);
   const lift = k => put(pane.id, M().makeTranslation(0, -.28, 1.337).multiply(M().makeRotationX(-2.62 * k)).multiply(M().makeTranslation(0, .28, -1.337)));
   for (const id of eaten) put(id, I); eaten.clear(); const there = open(view, 1.2); after(() => { put(pane.id, I); noBite(); }); S.glass(.4); await Promise.all([there, run(1, lift)]);
   let n = hit && all.includes(hit) ? hit : kind && kind !== 'bread' ? all.filter(p => KIND(p) === kind).sort((a, b) => Math.abs(a.c[0] + 5.28) - Math.abs(b.c[0] + 5.28))[0] : null;
   if (!n && kind !== 'bread') {
-    hint(all, .20); const lead = all.filter(p => Math.abs(p.c[0] + 5.28) < .2 && p.c[2] < 1.1)[0]; ghost(() => spot(V(...lead.c)), null, 2.7, 1.2);
-    n = await new Promise(done => hands({ pick: i => all.some(p => p.id === i), down(g) { const p = NODES[g.hit?.id]; if (p) { const d = info(KIND(p)); label(d.name, d.price); S.soft(.4); } }, drag(g) { ghost(); me.x = clamp(me.x - g.dx * w / innerWidth, -5.74, -4.82); }, up(g) { if (g.tap && g.hit?.id) done(NODES[g.hit.id]); } }));
+    hint(all, .20); const lead = all.filter(p => Math.abs(p.c[0] + 5.28) < .2 && p.c[2] < 1.1)[0]; ghost(() => V(...lead.c), null, 2.7, 1.2);
+    n = await new Promise(done => hands({ pick: i => all.some(p => p.id === i), down(g) { const p = NODES[g.hit?.id]; if (all.includes(p)) { const d = info(KIND(p)); label(d.name, d.price); S.soft(.4); } }, drag(g) { ghost(); me.x = clamp(me.x - g.dx * w / innerWidth, -5.74, -4.82); }, up(g) { if (g.tap && all.includes(NODES[g.hit?.id])) done(NODES[g.hit.id]); } }));
   }
   hands(null); ghost(); calm(); const k = n ? KIND(n) : 'bread', d = info(k); label(d.name, d.price); buzz(14); S.paper(.5);
   // onto a plate on the ledge
@@ -38,7 +38,7 @@ export async function pastry(kind, hit) { // kind = chosen on the menu, hit = to
   // four bites
   const crumbs = prop(make(ball(.0017, 6, 5), 'GRAIN', { many: 40, c: k === 'cinnamon' || k === 'bread' ? [.34, .16, .055] : [.62, .34, .12], rough: .9, t: [700, 0, 0, 0] })); for (let i = 0; i < 40; i++) hide(crumbs, i); if (n) { noBite(); U.uBiteId.value = n.id; }
   for (let i = 0; i < 4; i++) {
-    if (n) hint(n.id, .22); ghost(() => spot(rest), null, 2.7, i ? 1.6 : .7); await tap(); calm(); const from = n ? rest.clone() : put_.home(i), lip = front(.20, .115);
+    if (n) hint(n.id, .22); ghost(() => rest, null, 2.7, i ? 1.6 : .7); await tap(); calm(); const from = n ? rest.clone() : put_.home(i), lip = front(.20, .115);
     const at_ = q => { const p = from.clone().lerp(lip, q); n ? put_(p, turn_, .55 * q) : put_(i, p, q); }; await run(.5, at_); S.crunch(k === 'golden' || k === 'almond' ? .9 : .4); buzz(18);
     if (n && i < 3) { const L = half[long], r = Math.max(half[1 - long] * .62, L * .30), b = [...n.c]; b[long] = end - (i + 1) * L / 4 + r; U.uBite.value[i].set(...b, r); } else if (n) { put_(lip, turn_, .55, 0); eaten.add(n.id); } else put_.hide(i);
     const a = V(), b = V(), t0 = i * 10; run(1.1, q => { for (let j = 0; j < 10; j++) { const u = rnd(j + t0) * 6.283, r = .02 + .05 * rnd(j + t0 + 50); a.set(lip.x + (rnd(j + t0 + 9) - .5) * .03, lip.y + .03, lip.z - .01); b.set(x + Math.cos(u) * r, Y + Math.sin(u) * r, .9045); drop(crumbs, j + t0, a, b, Math.max(0, q * 1.1 - rnd(j + t0 + 3) * .25), .32, .003); } }, q => q);
@@ -66,7 +66,7 @@ export async function jar(n, what) { // what = beans, scrub or bag
   await there; const hand = front(.335, .225 - (h > .13 ? .02 : 0)); await run(1.1, k => { const a = smooth(0, .45, k), out = c.clone().lerp(hand, .25 * a); st.p.copy(out).lerp(hand, smooth(.25, 1, k)); place(); }, k => k); label(what === 'scrub' ? 'Coffee scrub' : what === 'bag' ? 'Coffee beans, 250 g' : 'Whole beans');
   let roll = 0, done; const ended = new Promise(ok => { done = ok; }); let moving = false;
   tick(dt => { if (!g_) { st.v *= Math.exp(-2.2 * dt); st.rz += st.v * dt; roll += Math.abs(st.v * dt); } st.lean = lag(st.lean, st.open > 0 ? 0 : st.to, 8, dt); if (roll > .5) { roll = 0; S.bean(.25); } if (!moving) place(); }); let g_ = false;
-  ghost(() => spot(V(st.p.x, st.p.y, st.p.z + h / 2)), null, 2.7, .8);
+  ghost(() => V(st.p.x, st.p.y, st.p.z + h / 2), null, 2.7, .8);
   hands({ down() { g_ = true; st.v = 0; }, drag(g) { ghost(); st.rz += g.dx * .011; st.v = g.dx * .011 * 45; roll += Math.abs(g.dx) * .011; st.to = clamp(st.to + g.dy * .006, -.7, .7); }, up: async g => {
     g_ = false; st.to = 0; if (!g.tap || moving) return; ghost(); buzz(12);
     if (st.open === 0) { moving = true; st.lean = 0; S.click(.5); await run(.9, k => { st.open = Math.max(.001, k); place(); }, k => k); st.open = 1; moving = false; S[bag ? 'paper' : 'scoop'](.4); }
