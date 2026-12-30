@@ -40,6 +40,8 @@ load.sorry = () => { if (document.querySelector('#note')) return; const n = docu
 load.limit = setTimeout(() => { if (!load.shown) load.sorry(); }, 45000);
 window.addEventListener('error', () => { if (!load.shown && document.body) load.sorry(); });
 </script>
+<!-- must stay above every modulepreload: some phones ignore it, or lose the race on a quick reload, when it comes later -->
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js"}}</script>
 <link rel="preload" href="b.bin" as="fetch" crossorigin>
 <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js">
 <link rel="modulepreload" href="shop.js">
@@ -112,7 +114,6 @@ button:focus-visible{outline:2px solid var(--gold);outline-offset:3px}
 @media (orientation:landscape) and (max-height:520px){#guide{top:calc(var(--t) + 14px)}#guide div{margin-top:8px}#guide span{font-size:18px;padding:8px 18px 9px}#foot{flex-direction:row-reverse;justify-content:center;gap:16px;bottom:calc(var(--b) + 10px)}#hold{width:60px;height:60px;font-size:14px}}
 @media (prefers-reduced-motion:reduce){#hold.call,#marks i::after{animation:none}#ui>*,#foot>*,#guide{transition:none}}
 </style>
-<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js"}}</script>
 </head>
 <body data-mode="arrive">
 <div id="first"><img id="qr" src="qr.webp" alt="" fetchpriority="high"><div id="cup"><img src="cup.webp" alt="" fetchpriority="high"><svg viewBox="0 0 100 100" aria-hidden="true"><rect x="19.4" y="19.6" width="60.8" height="60.8" rx="9.500" pathLength="1"/></svg></div></div>
